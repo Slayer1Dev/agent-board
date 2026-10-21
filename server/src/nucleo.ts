@@ -462,16 +462,112 @@ export function listarCards(colunaId: string): Card[] {
     .all(colunaId).map(c => enriquecer(c as Card))
 }
 
-/** Quadro inteiro em uma chamada — é o que a UI e o MCP pedem com mais frequência. */
-export function quadroCompleto(quadroRef?: string) {
-  const quadro = resolverQuadro(quadroRef)
+// ---------- Leitura compacta ----------
+// Uma sessão de IA paga cada byte lido com contexto. As leituras compactas trazem
+// o que basta para decidir o que abrir (id, título, coluna, revisão e o estado
+// atual), e a descrição e o histórico ficam para quando o card for aberto.
 
+/** Coluna final: na leitura compacta entra só na contagem. */
+const CONCLUIDO = 'Concluído'
+
+export type CardCompacto = {
+  id: string
+  titulo: string
+  coluna: string
+  projeto?: string
+  revisao: number
+  atualizado_em: string
+  estado?: string
+  tags?: string[]
+  lembrete?: string
+  arquivado?: true
+  trecho?: string
+}
+
+const MAX_ESTADO = 400
+/**
+ * Bloco da descrição que começa numa linha "ESTADO ATUAL" e vai até a primeira
+ * linha em branco. É a convenção para o estado de um card caber numa leitura
+ * compacta sem mudar o schema.
+ */
+export function estadoAtual(descricao: string): string | null {
+  const linhas = descricao.split(/\r?\n/)
+  const inicio = linhas.findIndex(l => /^\s*(?:#+\s*)?ESTADO ATUAL\b/.test(l))
+  if (inicio < 0) return null
+  const bloco = [linhas[inicio].replace(/^\s*(?:#+\s*)?ESTADO ATUAL\b[\s:–-]*/, '')]
+  for (const linha of linhas.slice(inicio + 1)) {
+    if (!linha.trim()) break
+    bloco.push(linha.trim())
+  }
+  const texto = bloco.filter(Boolean).join('\n')
+  if (!texto) return null
+  return texto.length > MAX_ESTADO ? `${texto.slice(0, MAX_ESTADO - 1)}…` : texto
+}
+
+function nomeColuna(colunaId: string): string {
+  return (db.prepare('SELECT nome FROM colunas WHERE id = ?').get(colunaId) as { nome: string } | undefined)?.nome ?? ''
+}
+
+/** Projeção curta de um card; campos vazios ficam de fora para economizar bytes. */
+export function compactar(card: Card, extra: { coluna?: string; trecho?: string } = {}): CardCompacto {
+  const r: CardCompacto = { id: card.id, titulo: card.titulo, coluna: extra.coluna ?? nomeColuna(card.coluna_id), revisao: card.revisao, atualizado_em: card.atualizado_em }
+  if (card.projeto) r.projeto = card.projeto
+  const estado = estadoAtual(card.descricao)
+  if (estado) r.estado = estado
+  if (card.tags?.length) r.tags = card.tags.map(t => t.nome)
+  if (card.lembrete_em && !card.lembrete_feito_em) r.lembrete = `${card.lembrete_em} (${estadoLembrete(card)})`
+  if (card.arquivado_em) r.arquivado = true
+  if (extra.trecho !== undefined) r.trecho = extra.trecho
+  return r
+}
+
+const mesmoProjeto = (card: Pick<Card, 'projeto'>, projeto?: string | null) =>
+  !projeto || (card.projeto ?? '').toLocaleLowerCase('pt-BR') === projeto.toLocaleLowerCase('pt-BR')
+
+export type OpcoesQuadro = { projeto?: string; coluna?: string; concluidos?: boolean }
+
+function colunasPedidas(quadroId: string, coluna?: string) {
+  const colunas = listarColunas(quadroId)
+    .filter(c => !coluna || c.nome.toLocaleLowerCase('pt-BR') === coluna.toLocaleLowerCase('pt-BR'))
+  if (coluna && !colunas.length) throw new Error(`coluna "${coluna}" não existe neste quadro`)
+  return colunas
+}
+
+/** Quadro inteiro em uma chamada — é o que a UI pede. Filtros opcionais por projeto e coluna. */
+export function quadroCompleto(quadroRef?: string, opcoes: OpcoesQuadro = {}) {
+  const quadro = resolverQuadro(quadroRef)
   return {
     ...quadro,
-    colunas: listarColunas(quadro.id).map((c) => ({ ...c, cards: listarCards(c.id) })),
+    colunas: colunasPedidas(quadro.id, opcoes.coluna).map(c => ({ ...c, cards: listarCards(c.id).filter(k => mesmoProjeto(k, opcoes.projeto)) })),
   }
 }
 
+/**
+ * O quadro para sessões de IA: cards sem descrição, e a coluna Concluído só com a
+ * contagem, a não ser que seja pedida (`coluna` ou `concluidos`).
+ */
+export function quadroCompacto(quadroRef?: string, opcoes: OpcoesQuadro = {}) {
+  const quadro = resolverQuadro(quadroRef)
+  const colunas = colunasPedidas(quadro.id, opcoes.coluna)
+  return {
+    id: quadro.id,
+    nome: quadro.nome,
+    colunas: colunas.map(c => {
+      const cards = listarCards(c.id).filter(k => mesmoProjeto(k, opcoes.projeto))
+      const mostrar = c.nome !== CONCLUIDO || !!opcoes.coluna || !!opcoes.concluidos
+      return { nome: c.nome, total: cards.length, cards: mostrar ? cards.map(k => compactar(k, { coluna: c.nome })) : [] }
+    }),
+  }
+}
+
+export type VisaoCard = 'completo' | 'atual' | 'historico'
+const MAX_COMENTARIO_ATUAL = 1500
+
+/**
+ * - completo: o card e todo o histórico (do mais antigo ao mais recente). É o padrão da API REST.
+ * - atual: o card com descrição e os 3 últimos comentários, sem o histórico.
+ * - historico: os eventos paginados, do mais recente ao mais antigo.
+ */
 export function obterCard(id: string) {
   const card = db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Card | undefined
   if (!card) return null
@@ -479,6 +575,88 @@ export function obterCard(id: string) {
     .prepare('SELECT autor, acao, detalhe, criado_em FROM eventos WHERE card_id = ? ORDER BY criado_em, rowid')
     .all(id)
   return { ...enriquecer(card), eventos }
+}
+
+export function obterCardVisao(id: string, visao: VisaoCard = 'completo', pagina: { limite?: number; cursor?: string } = {}) {
+  if (!['completo', 'atual', 'historico'].includes(visao)) throw new Error('Visão inválida: use completo, atual ou historico.')
+  if (visao === 'completo') return obterCard(id)
+  const card = db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Card | undefined
+  if (!card) return null
+  const total = (db.prepare('SELECT COUNT(*) AS n FROM eventos WHERE card_id = ?').get(id) as { n: number }).n
+  if (visao === 'atual') {
+    const ultimos = (db.prepare("SELECT autor, detalhe, criado_em FROM eventos WHERE card_id = ? AND acao = 'comentou' ORDER BY criado_em DESC, rowid DESC LIMIT 3")
+      .all(id) as { autor: string; detalhe: string; criado_em: string }[])
+      .map(c => ({ ...c, detalhe: c.detalhe.length > MAX_COMENTARIO_ATUAL ? `${c.detalhe.slice(0, MAX_COMENTARIO_ATUAL - 1)}… (${c.detalhe.length} caracteres; veja visao=historico)` : c.detalhe }))
+    const { tags, ...resto } = enriquecer(card)
+    return { ...resto, tags: tags.map(t => t.nome), coluna: nomeColuna(card.coluna_id), estado: estadoAtual(card.descricao), eventos_total: total, ultimos_comentarios: ultimos }
+  }
+  const limite = Math.min(Math.max(Math.trunc(pagina.limite ?? 20), 1), 200)
+  const inicio = pagina.cursor ? Number(pagina.cursor) : 0
+  if (!Number.isInteger(inicio) || inicio < 0) throw new Error('Cursor inválido.')
+  const eventos = db
+    .prepare('SELECT autor, acao, detalhe, criado_em FROM eventos WHERE card_id = ? ORDER BY criado_em DESC, rowid DESC LIMIT ? OFFSET ?')
+    .all(id, limite, inicio)
+  return { id: card.id, titulo: card.titulo, revisao: card.revisao, eventos_total: total, eventos, proximo_cursor: inicio + limite < total ? String(inicio + limite) : null }
+}
+
+/** Lista compacta com limite, para leituras de IA que não podem receber tudo. */
+export function listaCompacta(cards: (Card & { coluna?: string; trecho?: string })[], limite = 50, comTrecho = true) {
+  const max = Math.min(Math.max(Math.trunc(limite), 1), 500)
+  return { total: cards.length, cards: cards.slice(0, max).map(c => compactar(c, { coluna: c.coluna, trecho: comTrecho ? c.trecho : undefined })), omitidos: Math.max(cards.length - max, 0) }
+}
+
+/**
+ * O que uma sessão precisa ler ao começar, dentro de um orçamento de bytes:
+ * contagem por coluna, lembretes vencidos, e os cards em andamento, em revisão e a
+ * fazer (nessa ordem), compactos. Concluído entra só na contagem. Com `projeto`,
+ * traz também os cards desse projeto nos outros quadros (ex.: um quadro de
+ * conhecimento); sem projeto, a lista de projetos com contagem.
+ */
+export function contextoSessao(opcoes: { quadro?: string; projeto?: string; limite?: number; maxBytes?: number } = {}) {
+  const limite = Math.min(Math.max(Math.trunc(opcoes.limite ?? 40), 1), 200)
+  const maxBytes = Math.min(Math.max(Math.trunc(opcoes.maxBytes ?? 12288), 2048), 200000)
+  const quadro = resolverQuadro(opcoes.quadro)
+  const projeto = opcoes.projeto?.trim() || null
+  const colunas = listarColunas(quadro.id)
+  const peso = (nome: string) => (nome === 'Em andamento' ? 0 : nome === 'Revisão' ? 1 : 2)
+  const contagens: Record<string, number> = {}
+  const porColuna = new Map<string, Card[]>()
+  for (const c of colunas) {
+    const cards = listarCards(c.id).filter(k => mesmoProjeto(k, projeto))
+    contagens[c.nome] = cards.length
+    if (c.nome !== CONCLUIDO) porColuna.set(c.nome, cards)
+  }
+  const lembretes = listarLembretes().filter(k => mesmoProjeto(k, projeto)).slice(0, 20)
+    .map(k => ({ id: k.id, titulo: k.titulo, lembrete_em: k.lembrete_em, estado: k.lembrete_estado, nota: (k.lembrete_nota ?? '').slice(0, 200) }))
+  const base: Record<string, unknown> = { quadro: quadro.nome, projeto, contagens, lembretes }
+  if (projeto) {
+    base.outros_quadros = (db.prepare(`SELECT c.*, col.nome AS coluna, q.nome AS quadro FROM cards c JOIN colunas col ON col.id = c.coluna_id JOIN quadros q ON q.id = col.quadro_id
+      WHERE col.quadro_id <> ? AND c.arquivado_em IS NULL AND lower(c.projeto) = lower(?) ORDER BY q.criado_em, col.posicao, c.posicao LIMIT 40`)
+      .all(quadro.id, projeto) as (Card & { coluna: string; quadro: string })[])
+      .map(k => ({ id: k.id, titulo: k.titulo, quadro: k.quadro, coluna: k.coluna }))
+  } else {
+    base.projetos = listarProjetos('atividade', false, quadro.id)
+      .map(p => ({ nome: p.nome, contagens: Object.fromEntries(p.colunas.filter(c => c.total && c.nome !== CONCLUIDO).map(c => [c.nome, c.total])) }))
+      .filter(p => Object.keys(p.contagens).length)
+  }
+  const ordem = [...porColuna.keys()].sort((a, b) => peso(a) - peso(b) || colunas.findIndex(c => c.nome === a) - colunas.findIndex(c => c.nome === b))
+  const cards: CardCompacto[] = []
+  const omitidos: Record<string, number> = {}
+  const resultado = { ...base, cards, omitidos }
+  let bytes = Buffer.byteLength(JSON.stringify(resultado))
+  for (const nome of ordem) {
+    for (const k of porColuna.get(nome)!) {
+      const item = compactar(k, { coluna: nome })
+      const tamanho = Buffer.byteLength(JSON.stringify(item)) + 1
+      if (cards.length >= limite || bytes + tamanho + 120 > maxBytes) { omitidos[nome] = (omitidos[nome] ?? 0) + 1; continue }
+      cards.push(item)
+      bytes += tamanho
+    }
+  }
+  if (Object.keys(omitidos).length) {
+    return { ...resultado, dica: 'Há cards omitidos pelo limite. Use filtrar_cards com projeto ou coluna, ou contexto_sessao com projeto.' }
+  }
+  return resultado
 }
 
 function criarCardOriginal(opts: {
@@ -588,21 +766,23 @@ function comentarOriginal(cardId: string, autor: string, texto: string) {
   return { ok: true }
 }
 
-export function removerCard(id: string, autor: string) {
-  const card = db.prepare('SELECT titulo FROM cards WHERE id = ?').get(id) as
-    | { titulo: string }
-    | undefined
-  if (!card) throw new Error('card não encontrado')
-  registrar(null, autor, 'removeu', card.titulo)
-  db.prepare('DELETE FROM cards WHERE id = ?').run(id)
-  return { ok: true }
+/**
+ * "Remover" arquiva. Apagar de vez levava junto, por cascata, todos os eventos e
+ * comentários do card — e o histórico é o produto. O nome fica por compatibilidade
+ * (DELETE /api/cards/:id e a ferramenta remover_card).
+ */
+export function removerCard(id: string, autor: string, revisao?: number) {
+  const atual = exigirCard(id, revisao)
+  if (atual.arquivado_em) return { ok: true, id, arquivado: true }
+  const card = arquivarCard(id, autor, false, revisao)
+  return { ok: true, id, arquivado: true, revisao: card.revisao, acao_id: card.acao_id }
 }
 
 /** Atividade recente — o "o que aconteceu desde a última vez" de uma sessão. */
 export function atividade(limite = 50) {
   return db
     .prepare(
-      `SELECT e.autor, e.acao, e.detalhe, e.criado_em, c.titulo AS card_titulo
+      `SELECT e.autor, e.acao, e.detalhe, e.criado_em, e.card_id, c.titulo AS card_titulo
        FROM eventos e LEFT JOIN cards c ON c.id = e.card_id
        ORDER BY e.criado_em DESC, e.rowid DESC LIMIT ?`,
     )
@@ -636,7 +816,8 @@ function lerCard(id: string) {
 function exigirCard(id: string, revisao?: number) {
   const card = lerCard(id)
   if (!card) throw new Error('card não encontrado')
-  if (revisao !== undefined && revisao !== card.revisao) throw new Error('O card mudou em outra sessão. Abra novamente antes de alterar.')
+  // A revisão atual vai na mensagem para quem recebe o erro saber de qual versão reler.
+  if (revisao !== undefined && revisao !== card.revisao) throw new Error(`O card mudou em outra sessão (revisão atual ${card.revisao}, enviada ${revisao}). Abra novamente antes de alterar.`)
   return card
 }
 function alterar(id: string | null, autor: string, tipo: string, executar: () => Card): Card {

@@ -2,6 +2,24 @@
 
 Notable changes to this project. The format follows [Keep a Changelog](https://keepachangelog.com/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-10-21
+
+### Added
+
+- **Compact reads for agent sessions.** `contexto_sessao` (REST `GET /api/contexto`, CLI `contexto`) returns what a session needs to start within a byte budget (12 KB by default): counts per column, due reminders, and the cards in progress, in review and to do with their current state and revision; Done only as a count. With a project it also lists that project's cards on other boards. On a real board of 410 cards this is about 12 KB, against 450 KB for the full board.
+- `ver_card` and `GET /api/cards/:id` take `visao`: `atual` (description, current state and the last 3 comments, no history), `historico` (paginated events, newest first) or `completo` (as before).
+- `formato=compacto` on `GET /api/quadro` and `GET /api/cards`, with `projeto`, `coluna` and `concluidos` filters on the board.
+- `ESTADO ATUAL` convention: a description block starting with that line and ending at the first blank line is returned as `estado` in compact reads.
+- CLI: `contexto`, `arquivar`, `restaurar`, `card --visao`, `--revisao N` on writes and `--json` on reads.
+- `card_id` in recent activity.
+
+### Changed
+
+- **Removing a card archives it.** `DELETE /api/cards/:id` and `remover_card` used to delete the card and, by cascade, all its events and comments.
+- MCP: `revisao` is accepted by every card write (move, edit, archive, restore, tags, reminder, recurrence). Writes answer with the compact card and `acao_id` instead of the whole card. `ver_quadro` is compact by default (`formato: "completo"` for the old answer). `pesquisar_cards` and `filtrar_cards` answer `{total, cards, omitidos}` with a limit. JSON answers are no longer indented. The connection instructions describe the new routine.
+- The revision conflict error now says the current revision.
+- The CLI resolves card ids with a compact list, and `ver` and `buscar` filter on the server.
+
 ## [0.3.1] - 2026-10-05
 
 ### Added

@@ -7,7 +7,6 @@ import { criarServidorMcp } from './mcp.js'
 import { agendarBackups, estadoBackups, fazerBackup, INTERVALO_HORAS, PASTA_BACKUP } from './backup.js'
 import {
   quadroCompleto,
-  obterCard,
   criarCard,
   atualizarCard,
   moverCard,
@@ -20,7 +19,7 @@ import {
   desfazerAcao,
   pesquisarCards,
   listarTags, criarTag, alterarTag, definirTags,
-  filtrarCards,
+  filtrarCards, compactar, contextoSessao, obterCardVisao, quadroCompacto,
   listarProjetos, atualizarProjeto,
   listarLembretes, definirLembrete, agirLembrete,
   definirRepeticao, agirRepeticao,
@@ -94,7 +93,16 @@ app.get('/saude', (_req, res) => res.json({ ok: true }))
 const api = express.Router()
 api.use(protegerSemChave, autenticar)
 
-api.get('/quadro', (req, res) => res.json(quadroCompleto(req.query.id?.toString() || req.query.quadro?.toString())))
+const textoQuery = (valor: unknown) => (valor === undefined ? undefined : String(valor))
+const numeroQuery = (valor: unknown) => (valor === undefined ? undefined : Number(valor))
+api.get('/quadro', (req, res) => {
+  const ref = req.query.id?.toString() || req.query.quadro?.toString()
+  const opcoes = { projeto: textoQuery(req.query.projeto), coluna: textoQuery(req.query.coluna), concluidos: req.query.concluidos === 'true' }
+  res.json(req.query.formato === 'compacto' ? quadroCompacto(ref, opcoes) : quadroCompleto(ref, opcoes))
+})
+api.get('/contexto', (req, res) => res.json(contextoSessao({
+  quadro: textoQuery(req.query.quadro), projeto: textoQuery(req.query.projeto), limite: numeroQuery(req.query.limite), maxBytes: numeroQuery(req.query.max_bytes),
+})))
 api.get('/quadros', (_req, res) => res.json(resumoQuadros()))
 api.post('/quadros', (req, res) => res.status(201).json(criarQuadro(req.body?.nome, autor(req))))
 api.patch('/quadros/:id', (req, res) => res.json(renomearQuadro(req.params.id, req.body?.nome, autor(req))))
@@ -107,11 +115,17 @@ api.post('/backups', async (_req, res) => {
 })
 
 api.get('/arquivados', (_req, res) => res.json(listarArquivados()))
-api.get('/cards', (req, res) => res.json(filtrarCards(String(req.query.busca ?? ''), {
+api.get('/cards', (req, res) => {
+  const cards = filtrarCards(String(req.query.busca ?? ''), {
   quadro: req.query.quadro?.toString(), projeto: req.query.projeto?.toString(), tag: req.query.tag?.toString(), autor: req.query.autor?.toString(), coluna: req.query.coluna?.toString(),
   depende: req.query.depende === 'true', lembrete: req.query.lembrete === 'true', repetida: req.query.repetida === 'true',
   dias: req.query.dias === undefined ? undefined : Number(req.query.dias), periodo: req.query.periodo === 'criado' ? 'criado' : 'alterado', arquivados: req.query.arquivados !== 'false',
-})))
+  })
+  // Compacto: sem descrição, para clientes (como o CLI) que só precisam achar o card.
+  // Sem busca o trecho só repetiria o título.
+  const busca = String(req.query.busca ?? '').trim()
+  res.json(req.query.formato === 'compacto' ? cards.map(c => compactar(c, { coluna: c.coluna, trecho: busca ? c.trecho : undefined })) : cards)
+})
 api.get('/tags', (_req, res) => res.json(listarTags()))
 api.get('/wallpapers', (_req, res) => res.json(listarWallpapers()))
 api.post('/wallpapers', express.raw({ type: '*/*', limit: '8mb' }), (req, res) => {
@@ -135,7 +149,8 @@ api.delete('/tags/:id', (req, res) => res.json(alterarTag(req.params.id, autor(r
 api.put('/cards/:id/tags', (req, res) => res.json(definirTags(req.params.id, req.body.tags, autor(req), req.body.revisao)))
 
 api.get('/cards/:id', (req, res) => {
-  const c = obterCard(req.params.id)
+  const visao = req.query.visao === 'atual' || req.query.visao === 'historico' ? req.query.visao : 'completo'
+  const c = obterCardVisao(req.params.id, visao, { limite: numeroQuery(req.query.limite), cursor: textoQuery(req.query.cursor) })
   return c ? res.json(c) : res.status(404).json({ erro: 'card não encontrado' })
 })
 
@@ -189,7 +204,8 @@ api.post('/acoes/:id/desfazer', (req, res) => {
 
 api.delete('/cards/:id', (req, res) => {
   try {
-    res.json(removerCard(req.params.id, autor(req)))
+    const revisao = req.body?.revisao ?? numeroQuery(req.query.revisao)
+    res.json(removerCard(req.params.id, autor(req), revisao))
   } catch (e) {
     res.status(400).json({ erro: (e as Error).message })
   }

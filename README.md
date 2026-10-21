@@ -149,8 +149,9 @@ The tool and route names are in Portuguese. An AI agent reads them without troub
 
 | Tool | What it does |
 |---|---|
-| `ver_quadro` | View a board: columns and cards |
-| `ver_card` | View one card with its full history |
+| `contexto_sessao` | Start a session here: what matters now, within a size budget |
+| `ver_quadro` | View a board: columns and cards (compact by default) |
+| `ver_card` | View one card: current state and last comments, or its paginated history |
 | `criar_card` | Create a card |
 | `mover_card` | Move a card to another column (how an agent reports progress) |
 | `atualizar_card` | Edit title, description or project |

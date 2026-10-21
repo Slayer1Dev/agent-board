@@ -351,3 +351,95 @@ describe('Pesquisa', () => {
     expect(pesquisarCards('ausente 123xyz')).toHaveLength(0)
   })
 })
+
+const { removerCard, estadoAtual, compactar, quadroCompacto, obterCardVisao, contextoSessao, listaCompacta } = await import('./nucleo.js')
+
+describe('Remover arquiva', () => {
+  it('remover preserva o card, os comentários e o histórico, e é idempotente', () => {
+    const c = criarCard({ titulo: 'Remover sem apagar', autor: 'codex' })
+    comentar(c.id, 'claude', 'Decisão que não pode sumir')
+    const r = removerCard(c.id, 'codex')
+    expect(r).toMatchObject({ ok: true, id: c.id, arquivado: true })
+    const depois = obterCard(c.id)!
+    expect(depois.arquivado_em).toBeTruthy()
+    expect(depois.eventos).toEqual(expect.arrayContaining([expect.objectContaining({ acao: 'comentou', detalhe: 'Decisão que não pode sumir' })]))
+    expect(removerCard(c.id, 'codex')).toMatchObject({ ok: true, arquivado: true })
+    expect(arquivarCard(c.id, 'codex', true).arquivado_em).toBeNull()
+  })
+  it('remover com revisão antiga é recusado e diz a revisão atual', () => {
+    const c = criarCard({ titulo: 'Remover concorrente', autor: 'codex' })
+    const e = atualizarCard(c.id, { descricao: 'mudou' }, 'claude')
+    expect(() => removerCard(c.id, 'codex', c.revisao)).toThrow(`revisão atual ${e.revisao}`)
+    expect(obterCard(c.id)!.arquivado_em).toBeNull()
+  })
+})
+
+describe('Leitura compacta', () => {
+  it('extrai o bloco ESTADO ATUAL até a primeira linha em branco', () => {
+    expect(estadoAtual('Objetivo\n\nESTADO ATUAL: testando\nPróximo passo: publicar\n\nresto')).toBe('testando\nPróximo passo: publicar')
+    expect(estadoAtual('## ESTADO ATUAL\nAguarda: Lucas')).toBe('Aguarda: Lucas')
+    expect(estadoAtual('sem bloco')).toBeNull()
+    expect(estadoAtual(`ESTADO ATUAL ${'x'.repeat(1000)}`)!.length).toBeLessThanOrEqual(400)
+  })
+  it('compacto não leva descrição e omite campos vazios', () => {
+    const c = criarCard({ titulo: 'Compacto', descricao: `ESTADO ATUAL ok\n\n${'longa '.repeat(500)}`, autor: 'codex' })
+    const k = compactar(c)
+    expect(k).toMatchObject({ id: c.id, titulo: 'Compacto', coluna: 'A fazer', revisao: c.revisao, estado: 'ok' })
+    expect(JSON.stringify(k)).not.toContain('longa')
+    expect(k).not.toHaveProperty('projeto')
+    expect(listaCompacta([c, c, c], 2)).toMatchObject({ total: 3, omitidos: 1 })
+  })
+  it('quadro compacto: Concluído só na contagem, filtros por projeto e coluna', () => {
+    const q = criarQuadro('Compacto Teste', 'codex')
+    const a = criarCard({ titulo: 'A', projeto: 'Alfa', quadro: q.id, coluna: 'A fazer', autor: 'codex' })
+    const b = criarCard({ titulo: 'B', projeto: 'beta', quadro: q.id, coluna: 'A fazer', autor: 'codex' })
+    moverCard(b.id, { coluna: 'Concluído' }, 'codex')
+    const tudo = quadroCompacto(q.id)
+    const concluido = tudo.colunas.find(c => c.nome === 'Concluído')!
+    expect(concluido).toMatchObject({ total: 1, cards: [] })
+    expect(quadroCompacto(q.id, { concluidos: true }).colunas.find(c => c.nome === 'Concluído')!.cards).toHaveLength(1)
+    expect(quadroCompacto(q.id, { projeto: 'alfa' }).colunas.flatMap(c => c.cards).map(k => k.id)).toEqual([a.id])
+    expect(quadroCompacto(q.id, { coluna: 'concluído' }).colunas).toHaveLength(1)
+    expect(() => quadroCompacto(q.id, { coluna: 'Inexistente' })).toThrow('não existe')
+    expect(quadroCompleto(q.id, { projeto: 'Alfa' }).colunas.flatMap(c => c.cards)[0].descricao).toBe('')
+  })
+  it('card na visão atual traz os últimos comentários; histórico pagina do mais recente', () => {
+    const c = criarCard({ titulo: 'Visões', descricao: 'ESTADO ATUAL em teste', autor: 'codex' })
+    for (let n = 1; n <= 5; n++) comentar(c.id, 'claude', `nota ${n}`)
+    const atual = obterCardVisao(c.id, 'atual') as unknown as { estado: string; eventos_total: number; ultimos_comentarios: { detalhe: string }[] }
+    expect(atual.estado).toBe('em teste')
+    expect(atual.ultimos_comentarios.map(e => e.detalhe)).toEqual(['nota 5', 'nota 4', 'nota 3'])
+    expect(atual.eventos_total).toBe(6)
+    expect(atual).not.toHaveProperty('eventos')
+    const p1 = obterCardVisao(c.id, 'historico', { limite: 4 }) as unknown as { eventos: { detalhe: string }[]; proximo_cursor: string | null }
+    expect(p1.eventos.map(e => e.detalhe)).toEqual(['nota 5', 'nota 4', 'nota 3', 'nota 2'])
+    const p2 = obterCardVisao(c.id, 'historico', { limite: 4, cursor: p1.proximo_cursor! }) as unknown as { eventos: unknown[]; proximo_cursor: string | null }
+    expect(p2.eventos).toHaveLength(2)
+    expect(p2.proximo_cursor).toBeNull()
+    expect(() => obterCardVisao(c.id, 'historico', { cursor: 'x' })).toThrow('Cursor')
+    expect(obterCardVisao('nao-existe', 'atual')).toBeNull()
+  })
+  it('contexto de sessão: ordem de atenção, orçamento de bytes e outros quadros do projeto', () => {
+    const q = criarQuadro('Contexto Teste', 'codex')
+    const guia = criarQuadro('Guia Contexto Teste', 'codex')
+    const fazer = criarCard({ titulo: 'Fazer', projeto: 'ctx', quadro: q.id, coluna: 'A fazer', autor: 'codex' })
+    const andando = criarCard({ titulo: 'Andando', projeto: 'ctx', quadro: q.id, coluna: 'Em andamento', autor: 'codex' })
+    const revisar = criarCard({ titulo: 'Revisar', projeto: 'ctx', quadro: q.id, coluna: 'Revisão', autor: 'codex' })
+    const feito = criarCard({ titulo: 'Feito', projeto: 'ctx', quadro: q.id, coluna: 'Concluído', autor: 'codex' })
+    criarCard({ titulo: 'Outro projeto', projeto: 'outro', quadro: q.id, coluna: 'A fazer', autor: 'codex' })
+    const saber = criarCard({ titulo: 'Como funciona', projeto: 'CTX', quadro: guia.id, autor: 'codex' })
+    const ctx = contextoSessao({ quadro: q.id, projeto: 'ctx' }) as unknown as { cards: { id: string }[]; contagens: Record<string, number>; outros_quadros: { id: string }[] }
+    expect(ctx.cards.map(k => k.id)).toEqual([andando.id, revisar.id, fazer.id])
+    expect(ctx.cards.some(k => k.id === feito.id)).toBe(false)
+    expect(ctx.contagens).toMatchObject({ 'A fazer': 1, 'Em andamento': 1, 'Revisão': 1, 'Concluído': 1 })
+    expect(ctx.outros_quadros.map(k => k.id)).toContain(saber.id)
+    const geral = contextoSessao({ quadro: q.id }) as unknown as { projetos: { nome: string }[] }
+    expect(geral.projetos.map(p => p.nome)).toEqual(expect.arrayContaining(['ctx', 'outro']))
+    for (let n = 0; n < 60; n++) criarCard({ titulo: `Volume ${n} ${'t'.repeat(200)}`, projeto: 'ctx', quadro: q.id, coluna: 'A fazer', autor: 'codex' })
+    const curto = contextoSessao({ quadro: q.id, projeto: 'ctx', maxBytes: 4096 }) as unknown as { cards: unknown[]; omitidos: Record<string, number>; dica?: string }
+    expect(Buffer.byteLength(JSON.stringify(curto))).toBeLessThanOrEqual(4096)
+    expect(curto.omitidos['A fazer']).toBeGreaterThan(0)
+    expect(curto.dica).toBeTruthy()
+    expect((contextoSessao({ quadro: q.id, projeto: 'ctx', limite: 2 }) as unknown as { cards: unknown[] }).cards).toHaveLength(2)
+  })
+})

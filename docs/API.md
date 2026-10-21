@@ -7,19 +7,27 @@ núcleo (`server/src/nucleo.ts`), então fazem exatamente a mesma coisa.
 - Com `BOARD_API_KEY` definida, mande `Authorization: Bearer <chave>` em toda requisição.
 - Toda escrita precisa de autor: cabeçalho `x-autor` no REST, campo `autor` no MCP (até 60 caracteres).
 - Nos exemplos, `CARD`, `TAG`, `QUADRO` e `WALLPAPER` são ids obtidos das consultas.
-- Escritas em card aceitam `revisao` (o número que veio na leitura). Se o card mudou nesse meio
-  tempo, a escrita é recusada em vez de sobrescrever.
+- Escritas em card aceitam `revisao` (o número que veio na leitura), no REST, no MCP e no CLI
+  (`--revisao N`). Se o card mudou nesse meio tempo, a escrita é recusada em vez de sobrescrever,
+  e o erro diz a revisão atual.
+- **Leitura compacta.** Para sessões de IA: `GET /contexto` (MCP `contexto_sessao`) para começar,
+  `?formato=compacto` em `/quadro` e `/cards`, e `?visao=atual|historico` em `/cards/CARD`.
+  Um card compacto é `{id, titulo, coluna, projeto?, revisao, atualizado_em, estado?, tags?,
+  lembrete?, arquivado?, trecho?}`: sem descrição, e os campos vazios ficam de fora.
+- **ESTADO ATUAL.** Se a descrição tiver um bloco que começa numa linha `ESTADO ATUAL` e vai até a
+  primeira linha em branco, ele aparece como `estado` (até 400 caracteres) nas leituras compactas.
 
 ## Quadro, cards e colunas
 
 | Método e rota | Exemplo de caminho / corpo JSON |
 |---|---|
-| GET `/quadro` | `/quadro` devolve o quadro principal com colunas e cards; `/quadro?id=QUADRO` (id ou nome) escolhe outro |
+| GET `/quadro` | `/quadro` devolve o quadro principal com colunas e cards; `/quadro?id=QUADRO` (id ou nome) escolhe outro. Filtros: `projeto`, `coluna`. `formato=compacto`: cards compactos, e Concluído só com `total` (a não ser com `concluidos=true` ou `coluna=Concluído`) |
+| GET `/contexto` | `/contexto?projeto=site&quadro=QUADRO&limite=40&max_bytes=12288`: o começo de sessão. `contagens` por coluna, `lembretes` vencidos, `cards` compactos (Em andamento, Revisão, A fazer, nessa ordem; Concluído só na contagem) até o limite de bytes, `omitidos` por coluna. Com `projeto`, `outros_quadros` traz os cards desse projeto nos demais quadros; sem, `projetos` traz a contagem de cada um |
 | GET `/quadros` | Lista os quadros com a contagem de cards ativos. O primeiro é o principal |
 | POST `/quadros` | `{"nome":"Estudos"}` cria o quadro já com as colunas A fazer, Em andamento, Revisão e Concluído |
 | PATCH `/quadros/QUADRO` | `{"nome":"Faculdade"}` |
 | DELETE `/quadros/QUADRO` | Sem corpo. Só apaga quadro sem cards (contando arquivados) e nunca o único |
-| GET `/cards/CARD` | Um card com todo o histórico (`eventos`) |
+| GET `/cards/CARD` | Um card com todo o histórico (`eventos`). `?visao=atual`: descrição, `estado`, `eventos_total` e os 3 `ultimos_comentarios`, sem o histórico. `?visao=historico&limite=20&cursor=C`: eventos do mais recente ao mais antigo, com `proximo_cursor` |
 | POST `/cards` | `{"titulo":"Conferir entrega","coluna":"A fazer","projeto":"site","descricao":"...","quadro":"Estudos"}`; `quadro` e `coluna` são opcionais |
 | PATCH `/cards/CARD` | `{"titulo":"Novo título","descricao":"...","projeto":"site","revisao":3}` |
 | POST `/cards/CARD/mover` | `{"coluna":"Em andamento"}`: o nome da coluna vale dentro do quadro do card |
@@ -27,16 +35,16 @@ núcleo (`server/src/nucleo.ts`), então fazem exatamente a mesma coisa.
 | POST `/cards/CARD/arquivar` · `/restaurar` | `{"revisao":3}` |
 | GET `/arquivados` | Cards arquivados |
 | POST `/acoes/ACAO/desfazer` | Desfaz a ação cujo id veio em `acao_id` na resposta de uma escrita |
-| DELETE `/cards/CARD` | Apaga de vez. Prefira arquivar |
+| DELETE `/cards/CARD` | Arquiva (desde a 0.4.0 não apaga mais: o histórico fica). `?revisao=3` opcional |
 | POST `/colunas` | `{"nome":"Bloqueado","quadro":"Estudos"}` |
-| GET `/atividade` | `/atividade?limite=30`: o que mudou por último, com autor |
+| GET `/atividade` | `/atividade?limite=30`: o que mudou por último, com autor e `card_id` |
 | GET `/saude` (fora de `/api`) | `{"ok":true}`, sem autenticação |
 
 ## Busca, tags, filtros, projetos, lembretes, repetição e wallpapers
 
 | Método e rota | Exemplo de caminho / corpo JSON |
 |---|---|
-| GET `/cards` | `/cards?busca=taxas` — inclui arquivados e devolve `trecho`, `coluna`, tags e metadados |
+| GET `/cards` | `/cards?busca=taxas` — inclui arquivados e devolve `trecho`, `coluna`, tags e metadados. `formato=compacto` devolve cards compactos (o `trecho` só quando há busca) |
 | GET `/cards` com filtros | `/cards?quadro=QUADRO&projeto=agent-board&tag=TAG&autor=codex&coluna=Revis%C3%A3o&depende=true&lembrete=true&repetida=true&dias=7&periodo=alterado&arquivados=false` |
 | GET `/tags` | `/tags` |
 | POST `/tags` | `{"nome":"Urgente","cor":"#f4abb9"}` — cor é opcional |
@@ -85,19 +93,20 @@ Cada linha é um exemplo de `tools/call`: use `name` com o nome indicado e `argu
 
 | Ferramenta | `arguments` de exemplo |
 |---|---|
-| `ver_quadro` | `{}` para o principal; `{"quadro":"Estudos"}` para outro |
+| `contexto_sessao` | `{"projeto":"site"}` — use primeiro; também `quadro`, `limite` e `max_bytes`, como em `GET /contexto` |
+| `ver_quadro` | `{}` para o principal, compacto; `{"quadro":"Estudos","projeto":"site","coluna":"Revisão","concluidos":true}`; `{"formato":"completo"}` traz descrições |
 | `listar_quadros` | `{}` |
 | `criar_quadro` | `{"nome":"Estudos","autor":"codex"}` |
-| `ver_card` | `{"id":"CARD"}` |
+| `ver_card` | `{"id":"CARD"}` (visão `atual`); `{"id":"CARD","visao":"historico","limite":20,"cursor":"20"}`; `{"id":"CARD","visao":"completo"}` |
 | `criar_card` | `{"titulo":"Conferir entrega","coluna":"A fazer","projeto":"site","quadro":"Estudos","autor":"codex"}` |
-| `mover_card` | `{"id":"CARD","coluna":"Em andamento","autor":"codex"}` |
-| `atualizar_card` | `{"id":"CARD","descricao":"...","autor":"codex"}` |
+| `mover_card` | `{"id":"CARD","coluna":"Em andamento","revisao":3,"autor":"codex"}` |
+| `atualizar_card` | `{"id":"CARD","descricao":"...","revisao":4,"autor":"codex"}` |
 | `comentar_card` | `{"id":"CARD","texto":"Decidi usar X porque Y.","autor":"codex"}` |
-| `remover_card` | `{"id":"CARD","autor":"codex"}` (destrutiva) |
+| `remover_card` | `{"id":"CARD","autor":"codex"}` — arquiva; mantido por compatibilidade |
 | `ver_arquivados` · `desfazer_acao` | `{}` · `{"id":"ACAO","autor":"codex"}` |
 | `atividade_recente` | `{"limite":30}` |
-| `pesquisar_cards` | `{"busca":"taxas"}` |
-| `filtrar_cards` | `{"projeto":"agent-board","depende":true,"dias":7,"periodo":"alterado","arquivados":false}` |
+| `pesquisar_cards` | `{"busca":"taxas","quadro":"Estudos","limite":30}` — devolve `{total, cards, omitidos}`, compactos; `formato:"completo"` devolve a lista antiga |
+| `filtrar_cards` | `{"projeto":"agent-board","depende":true,"dias":7,"periodo":"alterado","arquivados":false,"limite":50}` — mesmo formato de `pesquisar_cards` |
 | `listar_tags` | `{}` |
 | `criar_tag` | `{"nome":"Urgente","cor":"#f4abb9","autor":"codex"}` |
 | `alterar_tag` | `{"id":"TAG","nome":"Prioridade","autor":"codex"}`; exclusão: `{"id":"TAG","apagar":true,"autor":"codex"}` |
@@ -116,7 +125,7 @@ Cada linha é um exemplo de `tools/call`: use `name` com o nome indicado e `argu
 | `ver_aparencia` | `{}` |
 | `escolher_wallpaper` | `{"id":"WALLPAPER","autor":"codex"}`; `id:null` remove seleção |
 
-`criar_card` agora aceita `tags:["TAG"]`, mantendo os parâmetros antigos. `filtrar_cards` aceita os mesmos filtros da tabela REST como booleanos/números nativos. `autor` no filtro significa autor **de criação**, não último comentário. `depende:true` significa coluna **Revisão**. `periodo` aceita `criado` e `alterado`; `dias` é um intervalo móvel de N×24 horas. Tag pode ser ID ou nome. Projeto `__sem__` filtra cards sem projeto. A busca é substring sem distinção de maiúsculas, preservando acentos. Pesquisa global e filtros na visão são controles independentes.
+As escritas pelo MCP (`criar_card`, `mover_card`, `atualizar_card`, arquivar e restaurar, tags, lembrete, repetição, desfazer) devolvem o card compacto com `acao_id`, sem repetir a descrição, e aceitam `revisao`. As respostas do MCP vão sem indentação. `criar_card` aceita `tags:["TAG"]`, mantendo os parâmetros antigos. `filtrar_cards` aceita os mesmos filtros da tabela REST como booleanos/números nativos. `autor` no filtro significa autor **de criação**, não último comentário. `depende:true` significa coluna **Revisão**. `periodo` aceita `criado` e `alterado`; `dias` é um intervalo móvel de N×24 horas. Tag pode ser ID ou nome. Projeto `__sem__` filtra cards sem projeto. A busca é substring sem distinção de maiúsculas, preservando acentos. Pesquisa global e filtros na visão são controles independentes.
 
 Exemplo de envelope MCP:
 
@@ -126,7 +135,8 @@ Exemplo de envelope MCP:
 
 ## Semântica e decisões
 
-- As escritas novas em cards invalidam revisões antigas. A interface envia `revisao`; MCP conserva a convenção anterior de escritas sem esse parâmetro.
+- As escritas em cards invalidam revisões antigas. A interface envia `revisao`; no MCP e no CLI ela é opcional (escrita sem revisão continua aceita, sem proteção). Comentário é aditivo e não pede revisão, mas a incrementa.
+- Remover arquiva. Até a 0.3.1, `DELETE /cards/CARD` e `remover_card` apagavam o card e, por cascata, todos os eventos e comentários dele.
 - Tags são IDs; nomes únicos sem distinguir maiúsculas. Criar card com tags inválidas reverte a transação inteira. Renomear e excluir tag também registram autor em cada card afetado.
 - Projetos legados são lidos diretamente do campo `cards.projeto`, sem backfill. Metadados são criados apenas ao personalizar; favoritos precedem a ordenação escolhida. Contagens excluem arquivados; última atividade inclui alteração dos metadados do projeto.
 - Lembretes usam ISO com fuso obrigatório, são armazenados em UTC e classificados no dia de São Paulo. Um horário que já passou hoje é `atrasado`. Amanhã/próxima semana preservam a hora atual da ação; adiamentos são a partir de agora (24 horas / 7 dias).
