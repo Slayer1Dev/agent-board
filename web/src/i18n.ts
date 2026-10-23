@@ -160,6 +160,9 @@ const EN: Record<string, string> = {
   'Comentário': 'Comment',
   'Restaurar card': 'Restore card',
   'Arquivar card': 'Archive card',
+  'Abrir card': 'Open card',
+  'Ações do card': 'Card actions',
+  'Mover para {coluna}': 'Move to {coluna}',
 
   // Tags
   'Renomear {nome}': 'Rename {nome}',

@@ -12,10 +12,14 @@ type Props = {
   aoArrastar: (id: string | null) => void
   aoSoltar: () => void
   aoAbrir: (id: string) => void
+  /** Coluna à direita desta; null na última, onde não há para onde avançar. */
+  proxima: { id: string; nome: string } | null
+  aoMover: (id: string, colunaId: string) => void
+  aoMenu: (id: string, x: number, y: number) => void
   aoAdicionar: (titulo: string) => void
 }
 
-export function Coluna({ coluna, total, filtrado, autores, arrastando, aoArrastar, aoSoltar, aoAbrir, aoAdicionar }: Props) {
+export function Coluna({ coluna, total, filtrado, autores, arrastando, aoArrastar, aoSoltar, aoAbrir, proxima, aoMover, aoMenu, aoAdicionar }: Props) {
   const [sobre, setSobre] = useState(false)
   const [novo, setNovo] = useState('')
   const [abrindo, setAbrindo] = useState(false)
@@ -60,12 +64,21 @@ export function Coluna({ coluna, total, filtrado, autores, arrastando, aoArrasta
         {coluna.cards.map((card) => (
           <li key={card.id}>
             <article
-              className={`card${arrastando === card.id ? ' card--arrastando' : ''}`}
+              className={`card${proxima ? ' card--avancavel' : ''}${arrastando === card.id ? ' card--arrastando' : ''}`}
               draggable
               onDragStart={() => aoArrastar(card.id)}
               onDragEnd={() => aoArrastar(null)}
               onClick={() => aoAbrir(card.id)}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                // Aberto pelo teclado, o evento vem sem posição: ancora no próprio card.
+                const r = e.currentTarget.getBoundingClientRect()
+                const semPonteiro = e.clientX === 0 && e.clientY === 0
+                aoMenu(card.id, semPonteiro ? r.left + 24 : e.clientX, semPonteiro ? r.top + 24 : e.clientY)
+              }}
               onKeyDown={(e) => {
+                // Teclas do botão de avançar não devem abrir o card.
+                if (e.target !== e.currentTarget) return
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault()
                   aoAbrir(card.id)
@@ -75,6 +88,22 @@ export function Coluna({ coluna, total, filtrado, autores, arrastando, aoArrasta
               role="button"
               aria-label={t('Abrir {titulo}', { titulo: card.titulo })}
             >
+              {proxima && (
+                <button
+                  type="button"
+                  className="card__avancar"
+                  title={t('Mover para {coluna}', { coluna: tNome(proxima.nome) })}
+                  aria-label={t('Mover para {coluna}', { coluna: tNome(proxima.nome) })}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    aoMover(card.id, proxima.id)
+                  }}
+                >
+                  <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                    <path d={proxima.nome === 'Concluído' ? 'M2 5.2 4.2 7.4 8 3' : 'M2 5h6M5.5 2.5 8 5 5.5 7.5'} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              )}
               <p className="card__titulo">{tituloDoCard(card)}</p>
               {card.repeticao && <p className="lembrete-estado">↻ {card.repeticao.estado === 'ativa' ? t('Próxima: {data}', { data: dataDia(card.repeticao.proxima) }) : t(card.repeticao.estado)}</p>}
               {card.lembrete_em && card.lembrete_estado !== 'feito' && <p className={`lembrete-estado lembrete-estado--${card.lembrete_estado}`}>◷ {card.lembrete_estado === 'hoje' ? t('Vence hoje') : card.lembrete_estado === 'atrasado' ? t('Atrasado') : t('Lembrete futuro')} · {dataHoraCurta(card.lembrete_em)}</p>}

@@ -4,6 +4,7 @@ import { api, type Card, type EstadoBackups, type Evento, type Quadro, type Quad
 import { definirIdioma, localidade, t, tNome } from './i18n'
 import { Coluna } from './components/Coluna'
 import { PainelCard } from './components/PainelCard'
+import { MenuCard } from './components/MenuCard'
 import { Atividade } from './components/Atividade'
 import { DataHora, projetoDoCard } from './components/Identidade'
 import { useAutores } from './components/useAutores'
@@ -25,6 +26,8 @@ export default function App() {
   const [erro, setErro] = useState<string | null>(null)
   const [selecionado, setSelecionado] = useState<string | null>(null)
   const [arrastando, setArrastando] = useState<string | null>(null)
+  const [menuCard, setMenuCard] = useState<{ id: string; x: number; y: number } | null>(null)
+  const fecharMenuCard = useCallback(() => setMenuCard(null), [])
 
   const [acoes, setAcoes] = useState<{ id: string; nome: string }[]>([])
   const [desfazendo, setDesfazendo] = useState(false)
@@ -203,8 +206,13 @@ export default function App() {
   async function soltarEm(colunaId: string) {
     if (!arrastando) return
     const id = arrastando
-    const original = quadro?.colunas.flatMap(c => c.cards).find(c => c.id === id)
     setArrastando(null)
+    await moverPara(id, colunaId)
+  }
+
+  // Um caminho só para arraste, botão de avançar e menu do card.
+  async function moverPara(id: string, colunaId: string) {
+    const original = quadro?.colunas.flatMap(c => c.cards).find(c => c.id === id)
 
     // Otimista: move na tela antes da resposta, senão o arraste parece travado.
     setQuadro((q) => {
@@ -234,6 +242,16 @@ export default function App() {
     }
     assinatura.current = ''
     carregar()
+  }
+
+  async function arquivarCard(id: string) {
+    const card = quadro?.colunas.flatMap(c => c.cards).find(c => c.id === id)
+    if (!card) return
+    try {
+      registrarAcao(await api.arquivar(id, card.revisao), t('Card arquivado'))
+    } catch (e) {
+      setErro((e as Error).message)
+    }
   }
 
   async function adicionar(colunaId: string, titulo: string) {
@@ -267,6 +285,8 @@ export default function App() {
   const projetos = [...new Set(quadro.colunas.flatMap(c => c.cards.map(projetoDoCard)))].sort((a, b) => a.localeCompare(b, localidade()))
   const filtrar = (c: Card) => !Object.keys(filtros).length || !!idsFiltrados?.has(c.id)
   const visiveis = quadro.colunas.reduce((n, c) => n + c.cards.filter(filtrar).length, 0)
+  // Procurado a cada render: se outra sessão mover ou arquivar o card, o menu some sozinho.
+  const cardDoMenu = menuCard && quadro.colunas.flatMap(c => c.cards).find(c => c.id === menuCard.id)
 
   return (
     <div className={`app fundo--${preferencias.fundo}${preferencias.wallpaper ? ' com-wallpaper' : ''}${preferencias.largura ? ' listas-fixas' : ''}`} style={{ '--largura-lista': `${preferencias.largura}px`, '--wallpaper': preferencias.wallpaper ? `url("${preferencias.wallpaper}")` : 'none' } as CSSProperties}>
@@ -303,7 +323,7 @@ export default function App() {
       {erroPreferencia && <p className="aviso-conexao" role="alert">{erroPreferencia}</p>}
       {erro && <div className="aviso-conexao" role="alert"><strong>{t('Não foi possível atualizar o quadro.')}</strong> {t('Os últimos dados continuam visíveis. Tentando reconectar…')} <span>{erro}</span></div>}
       <main className="quadro" aria-label={t('Quadro Kanban')}>
-        {quadro.colunas.map((c) => (
+        {quadro.colunas.map((c, i) => (
           <Coluna
             key={c.id}
             coluna={{ ...c, cards: c.cards.filter(filtrar) }}
@@ -314,10 +334,26 @@ export default function App() {
             aoArrastar={setArrastando}
             aoSoltar={() => soltarEm(c.id)}
             aoAbrir={setSelecionado}
+            proxima={quadro.colunas[i + 1] ?? null}
+            aoMover={(id, colunaId) => void moverPara(id, colunaId)}
+            aoMenu={(id, x, y) => setMenuCard({ id, x, y })}
             aoAdicionar={(titulo) => adicionar(c.id, titulo)}
           />
         ))}
       </main>
+
+      {menuCard && cardDoMenu && (
+        <MenuCard
+          x={menuCard.x}
+          y={menuCard.y}
+          colunas={quadro.colunas}
+          colunaAtual={cardDoMenu.coluna_id}
+          aoFechar={fecharMenuCard}
+          aoAbrir={() => setSelecionado(cardDoMenu.id)}
+          aoMover={(colunaId) => void moverPara(cardDoMenu.id, colunaId)}
+          aoArquivar={() => void arquivarCard(cardDoMenu.id)}
+        />
+      )}
 
       <Atividade
         eventos={eventos}

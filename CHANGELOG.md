@@ -2,6 +2,12 @@
 
 Notable changes to this project. The format follows [Keep a Changelog](https://keepachangelog.com/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Advance a card with one click.** Each card has a circle in its top right corner that moves it to the next column on the right. The last column has no circle.
+- **Right-click menu on cards.** Open the card, move it to any other column or archive it, in place of the browser menu. It also opens from the keyboard (Shift+F10 or the menu key).
 ## [0.4.0] - 2026-10-21
 
 ### Added
