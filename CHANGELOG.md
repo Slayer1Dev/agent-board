@@ -4,10 +4,13 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-10-24
+
 ### Added
 
 - **Advance a card with one click.** Each card has a circle in its top right corner that moves it to the next column on the right. The last column has no circle.
 - **Right-click menu on cards.** Open the card, move it to any other column or archive it, in place of the browser menu. It also opens from the keyboard (Shift+F10 or the menu key).
+
 ## [0.4.0] - 2026-10-21
 
 ### Added
@@ -95,6 +98,9 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 First public version: one board, columns, cards, comments, history with authorship, REST API and eight MCP tools.
 
+[Unreleased]: https://github.com/Slayer1Dev/agent-board/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/Slayer1Dev/agent-board/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/Slayer1Dev/agent-board/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Slayer1Dev/agent-board/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Slayer1Dev/agent-board/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Slayer1Dev/agent-board/compare/v0.1.0...v0.2.0
